@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -496,6 +497,8 @@ def command_import(args: argparse.Namespace, paths: dict[str, Path]) -> None:
     identifier = version_id(args.school_year, args.revision_date)
     if not args.source_title.strip():
         raise GuidelineError("source-title은 비워 둘 수 없습니다.")
+    if args.source_url and not args.source_url.startswith("https://"):
+        raise GuidelineError("source-url은 https:// 형식이어야 합니다.")
     text, data = read_input(args.input)
     manifest = load_manifest(paths)
     if identifier in manifest["versions"]:
@@ -615,6 +618,62 @@ def command_update_metadata(args: argparse.Namespace, paths: dict[str, Path]) ->
     print(f"현재 URL: {args.source_url}")
 
 
+def _extract_headings(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if re.match(r"^#{1,3}\s+\S", line)]
+
+
+def command_diff(args: argparse.Namespace, paths: dict[str, Path]) -> None:
+    manifest = load_manifest(paths)
+    from_entry = manifest["versions"].get(args.from_version)
+    if not isinstance(from_entry, dict):
+        raise GuidelineError(f"기준 버전이 등록되어 있지 않습니다: {args.from_version}")
+    from_path = entry_path(paths, from_entry)
+    if not from_path.exists():
+        raise GuidelineError(f"기준 버전 파일이 없습니다: {from_path}")
+    from_text = from_path.read_text(encoding="utf-8")
+
+    if args.to_file is not None:
+        if not args.to_file.exists():
+            raise GuidelineError(f"비교 대상 파일이 없습니다: {args.to_file}")
+        to_label = str(args.to_file)
+        to_text = args.to_file.read_text(encoding="utf-8-sig")
+    else:
+        to_entry = manifest["versions"].get(args.to_version)
+        if not isinstance(to_entry, dict):
+            raise GuidelineError(f"비교 대상 버전이 등록되어 있지 않습니다: {args.to_version}")
+        to_path = entry_path(paths, to_entry)
+        if not to_path.exists():
+            raise GuidelineError(f"비교 대상 파일이 없습니다: {to_path}")
+        to_label = args.to_version
+        to_text = to_path.read_text(encoding="utf-8")
+
+    from_headings = _extract_headings(from_text)
+    to_headings = _extract_headings(to_text)
+    added_headings = [h for h in to_headings if h not in from_headings]
+    removed_headings = [h for h in from_headings if h not in to_headings]
+    diff_lines = list(
+        difflib.unified_diff(
+            from_text.splitlines(),
+            to_text.splitlines(),
+            fromfile=args.from_version,
+            tofile=to_label,
+            n=1,
+            lineterm="",
+        )
+    )
+    print(f"기재요령 비교: {args.from_version} → {to_label}")
+    print(f"- 추가된 제목: {len(added_headings)}건")
+    for heading in added_headings[:20]:
+        print(f"  + {heading}")
+    print(f"- 삭제된 제목: {len(removed_headings)}건")
+    for heading in removed_headings[:20]:
+        print(f"  - {heading}")
+    print(f"- 변경 줄(unified diff): {len(diff_lines)}줄")
+    if args.show_lines:
+        for line in diff_lines[:200]:
+            print(line)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, help="스킬 디렉터리(기본: 이 스크립트의 상위 디렉터리)")
@@ -644,6 +703,12 @@ def build_parser() -> argparse.ArgumentParser:
     metadata = sub.add_parser("update-metadata", help="등록 버전의 출처 메타데이터 수정")
     metadata.add_argument("--version", required=True)
     metadata.add_argument("--source-url", required=True)
+    diff_cmd = sub.add_parser("diff", help="두 기재요령 버전(또는 새 원문 파일)의 제목·변경 요약 비교")
+    diff_cmd.add_argument("--from-version", required=True)
+    diff_target = diff_cmd.add_mutually_exclusive_group(required=True)
+    diff_target.add_argument("--to-version")
+    diff_target.add_argument("--to-file", type=Path)
+    diff_cmd.add_argument("--show-lines", action="store_true", help="변경 줄 일부를 함께 출력")
     return parser
 
 
@@ -666,6 +731,8 @@ def main(argv: list[str] | None = None) -> int:
             command_update_metadata(args, paths)
         elif args.command == "rebuild-index":
             command_rebuild_index(paths)
+        elif args.command == "diff":
+            command_diff(args, paths)
         else:
             command_verify(paths)
         return 0

@@ -20,10 +20,10 @@ MEASURED_AT = "2026-07-23"
 
 
 class CompareNeisCountsTests(unittest.TestCase):
-    def test_sample_json_has_15_cases(self) -> None:
+    def test_sample_json_has_17_cases(self) -> None:
         path = Path(__file__).parents[1] / "tests" / "neis-validation" / "cases.json"
         cases = load_cases(path)
-        self.assertEqual(len(cases), 15)
+        self.assertEqual(len(cases), 17)
         self.assertTrue(all(case["actual_neis_value"] is None for case in cases))
 
     def test_missing_actual_is_not_failure(self) -> None:

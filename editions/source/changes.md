@@ -74,6 +74,8 @@
 python scripts/analyze_record.py --file draft.txt --field subject --target-chars 500
 ```
 
+`analyze_record.py`는 `python` 명령이 없는 환경(macOS·Linux 일부)에서 `python3`으로 실행한다.
+
 중학교 기록은 `--school-level middle`을 붙여 중학교 기재요령과 한도로 점검하고, 자유학기활동은 `--field free_semester`로 점검한다. 학년·과목 유형·창체 영역이 확인되면 `--grade`, `--subject-type common|elective|vocational`(공통·전공실무는 고등학교만), `--area autonomy|club|career`(봉사활동 실적의 활동내용은 `service`, 실적별 50자)를 붙여 해당 한도로 점검하고, 공통과목 1·2 합산은 `--combine-with`, 10명 이상 배치의 반복률은 `--batch draft.tsv`로 확인한다. 출력은 등록된 원문(없으면 요약)과 검사 규칙의 학년도가 일치할 때만 제공하는 보조 신호이며, 원문이 없으면 '원문 미등록, 요약 기준'으로 표시된다. 최종 준수 판정은 교사가 원자료·학교 규정과 대조해 수행한다.
 
 실제 NEIS 입력값 대조가 필요하면 기재요령상 실제 입력 가능한 문자로 만든 `tests/neis-validation` 합성 표본과 `scripts/compare_neis_counts.py`를 사용한다. 실제값이 충분히 수집되기 전에는 계산 계약을 확정하지 않으며, 검증되지 않은 계산값은 참고값으로 표시한다. NEIS 검증에는 실제 학생 기록을 사용하지 않고, 이모지·분해형 자모 같은 일반 Unicode 경계 사례는 생기부 계산 계약에서 제외한다.

@@ -14,8 +14,11 @@ from analyze_record import (
     active_rule_context,
     analyze,
     analyze_batch,
+    compare_before_after,
+    find_similar_pairs,
     load_year_rules,
     positive_int,
+    read_batch_file,
     read_batch_tsv,
     read_utf8_text,
 )
@@ -136,9 +139,40 @@ class AnalyzeRecordTests(unittest.TestCase):
                     for label in labels:
                         self.assertNotIn(label, prohibited)
 
+    def test_common_record_phrases_are_not_prohibited_candidates(self) -> None:
+        # 2026-11-27 문체 예시 대조에서 걸린 일반 표현: '~대로', '~대' 꼴 보통 명사, 배구의 토스, 의사소통·의사결정, 원고.
+        middle_rules = load_year_rules("2026", level="middle")
+        cases = (
+            ("실험 결과를 토대로 오차 원인을 분석하고 나름대로 정리한 뒤 계획대로 실행함.", "서울대 등 대학 약칭·별칭 후보"),
+            ("뼈대를 세우고 지지대를 보완함. 1990년대 자료로 공감대를 형성하고 시간대와 연령대를 비교함.", "서울대 등 대학 약칭·별칭 후보"),
+            ("배구 수업에서 언더핸드 토스 동작을 10회 연속 성공함.", "공인어학시험"),
+            ("모둠원과 의사소통하며 보호자 설문 자료를 정리하여 의사결정 과정을 설명함.", "부모·친인척의 사회경제적 지위"),
+            ("발표원고를 스스로 수정하여 근거 자료를 보완함.", "재학 학교 식별 후보"),
+            ("전망대에서 별을 관측하고 환태평양 조산대와 평야지대의 분포를 조사함.", "서울대 등 대학 약칭·별칭 후보"),
+            ("실험대를 정리하고 구조대의 역할과 아열대 고압대의 특징을 발표함.", "서울대 등 대학 약칭·별칭 후보"),
+            ("해외 사례를 조사하는 활동에서 자료를 비교함.", "해외 활동"),
+            ("수상한 점을 발견하여 질문함.", "대회·수상"),
+            ("책을 읽고 출판 과정을 조사함.", "도서 출간"),
+        )
+        for text, label in cases:
+            for rules in (None, middle_rules):
+                with self.subTest(text=text, middle=rules is not None):
+                    self.assertNotIn(label, analyze(text, field="subject", rules=rules)["signals"]["prohibited"])
+
     def test_real_prohibited_candidates_are_still_flagged(self) -> None:
         middle_rules = load_year_rules("2026", level="middle")
         cases = (
+            ("한빛대로 진학함.", "서울대 등 대학 약칭·별칭 후보", True),
+            ("한빛대 교수의 강연을 들음.", "서울대 등 대학 약칭·별칭 후보", True),
+            ("토스 레벨 7을 취득함.", "공인어학시험", True),
+            ("토스 170점을 받음.", "공인어학시험", True),
+            ("부모의 직업이 의사임.", "부모·친인척의 사회경제적 지위", True),
+            ("을지대에 진학함.", "서울대 등 대학 약칭·별칭 후보", True),
+            ("부산대에서 열린 캠프에 참가함.", "서울대 등 대학 약칭·별칭 후보", True),
+            ("해외 봉사활동에 참여함.", "해외 활동", True),
+            ("해외에서 2주간 봉사함.", "해외 활동", True),
+            ("최우수상을 수상한 바 있음.", "대회·수상", True),
+            ("책을 출간함.", "도서 출간", True),
             ("서울대 진학을 희망함.", "서울대 등 대학 약칭·별칭 후보", True),
             ("연대에 합격함.", "서울대 등 대학 약칭·별칭 후보", True),
             ("고대 진학을 목표로 함.", "서울대 등 대학 약칭·별칭 후보", True),
@@ -155,6 +189,11 @@ class AnalyzeRecordTests(unittest.TestCase):
             for rules in (None, middle_rules) if also_middle else (None,):
                 with self.subTest(text=text, middle=rules is not None):
                     self.assertIn(label, analyze(text, field="subject", rules=rules)["signals"]["prohibited"])
+
+    def test_term_in_both_action_and_evidence_lists_counts_once_against_judgments(self) -> None:
+        # '발표'를 행동과 근거로 두 번 세면 판단 표현 2개와 같아져 비중 경고가 빠진다.
+        warnings = "\n".join(analyze("성실하고 적극적임. 발표함.", field="other")["warnings"])
+        self.assertIn("판단적 표현의 비중이 행동·근거 표현보다 높습니다.", warnings)
 
     def test_single_character_evidence_term_is_counted_as_a_word(self) -> None:
         # '표'가 발표·목표·표현의 일부로 세어지면 판단 표현만 있는 기록의 경고가 사라진다.
@@ -506,6 +545,83 @@ class AnalyzeRecordTests(unittest.TestCase):
             future_rules = load_year_rules("2027", root)
             self.assertEqual(1200, future_rules["field_neis_limits"]["subject"]["bytes"])
             self.assertIsNotNone(future_rules["prohibited_patterns"]["테스트 후보"].search("test"))
+
+    def test_hanja_exam_simple_donation_and_match_spans(self) -> None:
+        result = analyze(
+            "한자능력검정 2급을 취득했다. ① 물품 기부를 통해 나눔을 실천함.",
+            field="creative",
+        )
+        prohibited = result["signals"]["prohibited"]
+        self.assertIn("공인어학시험", prohibited)
+        self.assertIn("단순 기부", prohibited)
+        warnings = " ".join(result["warnings"])
+        self.assertIn("명사형 어미", warnings)
+        self.assertIn("특수문자", warnings)
+        matches = result["signals"]["matches"]
+        matched_labels = {item["label"] for item in matches}
+        self.assertIn("공인어학시험", matched_labels)
+        self.assertIn("단순 기부", matched_labels)
+        self.assertIn("명사형 종결 미준수", matched_labels)
+        self.assertIn("특수문자·번호 기호", matched_labels)
+        hanja_match = next(item for item in matches if item["label"] == "공인어학시험")
+        self.assertEqual(1, hanja_match["sentence_index"])
+        self.assertIn("한자능력검정", hanja_match["matched"])
+
+    def test_compare_before_after_tracks_delta_and_resolved_warnings(self) -> None:
+        comparison = compare_before_after(
+            "토익 850점을 취득하여 영어 독해 역량이 뛰어남.",
+            "영어 기사 자료의 출처를 비교하고 핵심 주장을 요약하여 보고서를 작성함.",
+            field="subject",
+            rules=load_year_rules("2026"),
+        )
+        self.assertGreater(comparison["delta"]["neis_bytes"], 0)
+        resolved = " ".join(comparison["resolved_warnings"])
+        self.assertIn("공인어학시험", resolved)
+        self.assertEqual([], comparison["new_warnings"])
+
+    def test_batch_csv_cp949_xlsx_and_similarity_detection(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            csv_path = Path(temp) / "batch.csv"
+            csv_path.write_text("번호,초안\n1,자료를 비교하고 분석함.\n2,실험 오차를 검증함.\n", encoding="cp949")
+            self.assertEqual(["자료를 비교하고 분석함.", "실험 오차를 검증함."], read_batch_file(csv_path))
+
+            xlsx_path = Path(temp) / "batch.xlsx"
+            shared_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<si><t>초안</t></si>'
+                '<si><t>자료를 비교하고 보고서를 작성함.</t></si>'
+                '</sst>'
+            )
+            sheet_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<sheetData>'
+                '<row r="1"><c r="A1" t="s"><v>0</v></c></row>'
+                '<row r="2"><c r="A2" t="s"><v>1</v></c></row>'
+                '<row r="3"><c r="A3" t="inlineStr"><is><t>실험 결과를 수정하고 보완함.</t></is></c></row>'
+                '</sheetData>'
+                '</worksheet>'
+            )
+            with zipfile.ZipFile(xlsx_path, "w") as zf:
+                zf.writestr("xl/sharedStrings.xml", shared_xml)
+                zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+            self.assertEqual(
+                ["자료를 비교하고 보고서를 작성함.", "실험 결과를 수정하고 보완함."],
+                read_batch_file(xlsx_path),
+            )
+
+        pairs = find_similar_pairs(
+            [
+                "통계 자료의 출처를 비교하고 표본의 한계를 분석하여 보고서를 작성함.",
+                "통계 자료의 출처를 비교하고 표본의 한계를 분석하여 보고서를 제출함.",
+                "실험 과정에서 온도 변수를 통제해 재측정하고 오차 원인을 설명함.",
+            ]
+        )
+        self.assertEqual(1, len(pairs))
+        self.assertEqual((2, 3), (pairs[0]["row_a"], pairs[0]["row_b"]))
 
 
 if __name__ == "__main__":

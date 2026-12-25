@@ -13,6 +13,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python: ["3.14"]
+        node: ["22"]
+        include:
+          # 문서가 적는 최소 환경(Python 3, Node.js 18 이상)도 한 번 돌린다. 3.9는 macOS에 기본으로 있는 python3의 버전이다.
+          - os: ubuntu-latest
+            python: "3.9"
+            node: "18"
     runs-on: ${{ matrix.os }}
     # PYTHONUTF8은 설정하지 않는다. Windows 기본 로캘 인코딩에서도 테스트가 통과해야
     # 자식 프로세스 출력을 로캘로 해독하던 결함(2.2.0에서 수정)이 재발할 때 잡힌다.
@@ -23,11 +30,11 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: ${{ matrix.node }}
 
       - name: Package contract tests
         run: python -m unittest discover -s tests -p "test_*.py"

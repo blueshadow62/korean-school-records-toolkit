@@ -60,11 +60,11 @@ class PackageContractTests(unittest.TestCase):
         self.assertEqual(len(self.manager.SKILL_NAMES), len(set(self.manager.SKILL_NAMES)))
 
     def test_release_version_and_license(self) -> None:
-        self.assertEqual("3.1.1", (PLUGIN_ROOT / "VERSION").read_text(encoding="utf-8").strip())
+        self.assertEqual("3.2.0", (PLUGIN_ROOT / "VERSION").read_text(encoding="utf-8").strip())
         manifest = json.loads(
             (PLUGIN_ROOT / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8")
         )
-        self.assertEqual("3.1.1", manifest["version"])
+        self.assertEqual("3.2.0", manifest["version"])
         license_text = (
             PLUGIN_ROOT / "skills" / "write-school-records" / "LICENSE"
         ).read_text(encoding="utf-8")
@@ -76,7 +76,7 @@ class PackageContractTests(unittest.TestCase):
             (PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
         )
         self.assertEqual("korean-school-records-toolkit", manifest["name"])
-        self.assertEqual("3.1.1", manifest["version"])
+        self.assertEqual("3.2.0", manifest["version"])
         self.assertEqual("./skills/", manifest["skills"])
         self.assertEqual(
             {"write-school-records", "korean-character-count"},
@@ -235,6 +235,15 @@ class PackageContractTests(unittest.TestCase):
         self.assertTrue(all(not (self.install_root / name).exists() for name in self.manager.SKILL_NAMES))
         rollback = self.run_manager("--rollback")
         self.assertEqual(0, rollback.returncode, rollback.stderr)
+        self.assertEqual(0, self.run_manager("--verify").returncode)
+
+    def test_rollback_with_incomplete_metadata_changes_nothing(self) -> None:
+        self.assertEqual(0, self.run_manager("--install").returncode)
+        backup = max(path for path in self.backup_root.iterdir() if (path / "backup.json").is_file())
+        (backup / "backup.json").write_text(json.dumps({"install_root": str(self.install_root)}), encoding="utf-8")
+        rollback = self.run_manager("--rollback")
+        self.assertEqual(2, rollback.returncode)
+        self.assertIn("Rollback metadata is incomplete", rollback.stderr)
         self.assertEqual(0, self.run_manager("--verify").returncode)
 
     def test_partial_commit_failure_restores_previous_installations(self) -> None:

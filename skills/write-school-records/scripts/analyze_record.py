@@ -8,6 +8,8 @@ import csv
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Iterable
@@ -120,8 +122,11 @@ EMAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 RESIDENT_ID_PATTERN = re.compile(r"(?<!\d)\d{6}[-\s]?\d{7}(?!\d)")
 GENERIC_EVALUATION_PATTERN = re.compile(r"역량을\s*보임|능력을\s*보임|태도가\s*돋보임|우수함")
 CHAINED_CONNECTIVE_PATTERN = re.compile(r"하며|하고|하여|해서")
+NON_NOMINAL_ENDING_PATTERN = re.compile(r"(?:했다|였다|됐다|합니다|습니다|입니다|됩니다|이다)(?=[.!?]?(?:\s|$))")
+DECORATIVE_SYMBOL_PATTERN = re.compile(r"[①-⑮※★☆◆◇■□▶▷●○•▪▫]|^\s*\d+[.)]\s", re.MULTILINE)
 BATCH_ENDING_PHRASES = ("역량을 보임", "능력을 보임", "과정을 드러냄")
 BATCH_MINIMUM_ROWS = 10
+SIMILARITY_THRESHOLD = 0.70
 
 
 def load_year_rules(school_year: str, skill_root: Path | None = None, level: str = "high") -> dict[str, object]:
@@ -201,6 +206,35 @@ def approximate_sentence_count(text: str) -> int:
 
 def normalize_text(text: str) -> str:
     return text.replace("\r\n", "\n").strip()
+
+
+def split_sentences(text: str) -> list[str]:
+    normalized = normalize_text(text)
+    if not normalized:
+        return []
+    parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", normalized) if part.strip()]
+    return parts or [normalized]
+
+
+def collect_pattern_matches(
+    sentences: list[str],
+    category: str,
+    patterns: dict[str, re.Pattern[str]],
+) -> list[dict[str, object]]:
+    found: list[dict[str, object]] = []
+    for idx, sentence in enumerate(sentences, start=1):
+        for label, pattern in patterns.items():
+            for match in pattern.finditer(sentence):
+                found.append(
+                    {
+                        "category": category,
+                        "label": label,
+                        "matched": match.group(0).strip(),
+                        "sentence_index": idx,
+                        "sentence": sentence,
+                    }
+                )
+    return found
 
 
 def resolve_field_limit(
@@ -345,12 +379,14 @@ def analyze(
     evidence_total = sum(evidence_counts.values())
     growth_total = sum(growth_counts.values())
     judgment_total = sum(judgment_counts.values())
+    # '발표'·'토론'은 행동과 근거 두 목록에 모두 있다. 판단 표현과 견줄 때는 한 번만 센다.
+    support_total = sum(count_terms(normalized, dict.fromkeys(ACTION_TERMS + EVIDENCE_TERMS)).values())
 
     if normalized and action_total == 0:
         warnings.append("학생이 실제로 한 행동을 보여 주는 동사가 거의 보이지 않습니다.")
     if judgment_total and evidence_total == 0:
         warnings.append("판단적 표현은 있으나 이를 뒷받침할 산출물·자료·과정 근거가 약합니다.")
-    elif judgment_total > action_total + evidence_total:
+    elif judgment_total > support_total:
         warnings.append("판단적 표현의 비중이 행동·근거 표현보다 높습니다.")
     if normalized and growth_total == 0:
         # 성장 서사를 만들도록 유도하지 않는다. 변화는 근거 자료에 있을 때만 쓴다.
@@ -423,6 +459,38 @@ def analyze(
     if len(CHAINED_CONNECTIVE_PATTERN.findall(normalized)) >= 4:
         warnings.append("연결어가 연속됩니다. 핵심 수행별로 문장을 나누고 인과를 분명히 하세요.")
 
+    sentences = split_sentences(normalized)
+    matches: list[dict[str, object]] = []
+    matches.extend(collect_pattern_matches(sentences, "prohibited", prohibited_patterns))
+    matches.extend(collect_pattern_matches(sentences, "admission", ADMISSION_PATTERNS))
+    matches.extend(collect_pattern_matches(sentences, "future_prediction", FUTURE_PATTERNS))
+    if field == "creative":
+        matches.extend(collect_pattern_matches(sentences, "creative_conditions", CREATIVE_CONDITION_PATTERNS))
+    matches.extend(
+        collect_pattern_matches(
+            sentences,
+            "privacy",
+            {"전화번호": PHONE_PATTERN, "이메일": EMAIL_PATTERN, "주민등록번호 형태": RESIDENT_ID_PATTERN},
+        )
+    )
+    matches.extend(collect_pattern_matches(sentences, "placeholder", {"임시 문구": PLACEHOLDER_PATTERN}))
+
+    non_nominal_matches = collect_pattern_matches(
+        sentences, "style", {"명사형 종결 미준수": NON_NOMINAL_ENDING_PATTERN}
+    )
+    if non_nominal_matches:
+        sample = ", ".join(dict.fromkeys(str(m["matched"]) for m in non_nominal_matches))
+        warnings.append(f"서술형 문장은 명사형 어미로 끝맺는 것이 원칙입니다(확인 대상: {sample}).")
+        matches.extend(non_nominal_matches)
+
+    decorative_matches = collect_pattern_matches(
+        sentences, "style", {"특수문자·번호 기호": DECORATIVE_SYMBOL_PATTERN}
+    )
+    if decorative_matches:
+        sample = ", ".join(dict.fromkeys(str(m["matched"]) for m in decorative_matches))
+        warnings.append(f"특수문자나 문단 구분 번호 기호는 피하세요(확인 대상: {sample}).")
+        matches.extend(decorative_matches)
+
     signals = {
         "actions": action_counts,
         "evidence": evidence_counts,
@@ -433,6 +501,7 @@ def analyze(
         "prohibited": prohibited_hits,
         "creative_conditions": creative_condition_hits,
         "privacy": privacy_hits,
+        "matches": matches,
     }
     signals[f"prohibited_{school_year}"] = prohibited_hits
 
@@ -516,7 +585,84 @@ def format_human(result: dict[str, object]) -> str:
     lines.extend(f"- {warning}" for warning in warnings)
     if not warnings:
         lines.append("- 기계 규칙에서 발견한 경고가 없습니다. 교사가 사실과 현행 지침을 최종 확인하세요.")
+    matches = signals.get("matches", [])
+    if isinstance(matches, list) and matches:
+        lines.extend(["", "매칭 구간"])
+        for item in matches:
+            lines.append(
+                f"- [{item['sentence_index']}번 문장] {item['label']} (`{item['matched']}`): {item['sentence']}"
+            )
     lines.extend(["", str(result["disclaimer"])])
+    return "\n".join(lines)
+
+
+def compare_before_after(
+    before_text: str,
+    after_text: str,
+    *,
+    field: str = "other",
+    target_chars: int | None = None,
+    rules: dict[str, object] | None = None,
+    grade: int | None = None,
+    subject_type: str | None = None,
+    area: str | None = None,
+) -> dict[str, object]:
+    before = analyze(
+        before_text,
+        field=field,
+        target_chars=target_chars,
+        rules=rules,
+        grade=grade,
+        subject_type=subject_type,
+        area=area,
+    )
+    after = analyze(
+        after_text,
+        field=field,
+        target_chars=target_chars,
+        rules=rules,
+        grade=grade,
+        subject_type=subject_type,
+        area=area,
+    )
+    before_warnings = list(before["warnings"])
+    after_warnings = list(after["warnings"])
+    before_set = set(before_warnings)
+    after_set = set(after_warnings)
+    return {
+        "before": before,
+        "after": after,
+        "delta": {
+            "unicode_characters": after["metrics"]["unicode_characters"] - before["metrics"]["unicode_characters"],
+            "neis_bytes": after["metrics"]["neis_bytes"] - before["metrics"]["neis_bytes"],
+        },
+        "resolved_warnings": [w for w in before_warnings if w not in after_set],
+        "remaining_warnings": [w for w in after_warnings if w in before_set],
+        "new_warnings": [w for w in after_warnings if w not in before_set],
+    }
+
+
+def format_compare_human(comparison: dict[str, object]) -> str:
+    before = comparison["before"]
+    after = comparison["after"]
+    delta = comparison["delta"]
+    lines = [
+        "학교생활기록부 수정 전·후 기계 비교",
+        f"- 글자 수: {before['metrics']['unicode_characters']}자 → {after['metrics']['unicode_characters']}자 ({delta['unicode_characters']:+d}자)",
+        f"- UTF-8 바이트: {before['metrics']['neis_bytes']}Byte → {after['metrics']['neis_bytes']}Byte ({delta['neis_bytes']:+d}Byte)",
+    ]
+    if isinstance(after.get("guideline"), dict):
+        lines.append(f"- {guideline_basis_line(after['guideline'])}")
+    lines.extend(["", "해소된 경고"])
+    resolved = comparison["resolved_warnings"]
+    lines.extend(f"- {w}" for w in resolved) if resolved else lines.append("- 없음")
+    lines.extend(["", "남은 경고"])
+    remaining = comparison["remaining_warnings"]
+    lines.extend(f"- {w}" for w in remaining) if remaining else lines.append("- 없음")
+    lines.extend(["", "새로 생긴 경고"])
+    new_items = comparison["new_warnings"]
+    lines.extend(f"- {w}" for w in new_items) if new_items else lines.append("- 없음")
+    lines.extend(["", str(after["disclaimer"])])
     return "\n".join(lines)
 
 
@@ -539,20 +685,130 @@ def read_utf8_text(path: Path) -> str:
         raise ValueError(f"UTF-8 텍스트 파일을 읽을 수 없습니다: {path} ({error})") from error
 
 
+def _extract_draft_column(fieldnames: list[str] | None, path: Path) -> str:
+    if not fieldnames:
+        raise ValueError(f"배치 파일에 머리글 행이 없습니다: {path}")
+    for candidate in ("초안", "draft"):
+        if candidate in fieldnames:
+            return candidate
+    raise ValueError(f"배치 파일 머리글에 '초안' 또는 'draft' 열이 필요합니다: {path}")
+
+
 def read_batch_tsv(path: Path) -> list[str]:
     try:
         with path.open("r", encoding="utf-8-sig", newline="") as stream:
             reader = csv.DictReader(stream, delimiter="\t")
-            if reader.fieldnames is None:
-                raise ValueError(f"TSV 파일에 머리글 행이 없습니다: {path}")
-            draft_column = "초안" if "초안" in reader.fieldnames else "draft" if "draft" in reader.fieldnames else None
-            if draft_column is None:
-                raise ValueError(f"TSV 머리글에 '초안' 또는 'draft' 열이 필요합니다: {path}")
+            draft_column = _extract_draft_column(reader.fieldnames, path)
             return [row.get(draft_column) or "" for row in reader]
     except ValueError:
         raise
     except (OSError, UnicodeError, csv.Error) as error:
         raise ValueError(f"UTF-8 TSV 파일을 읽을 수 없습니다: {path} ({error})") from error
+
+
+def read_batch_csv(path: Path) -> list[str]:
+    for encoding in ("utf-8-sig", "cp949"):
+        try:
+            with path.open("r", encoding=encoding, newline="") as stream:
+                reader = csv.DictReader(stream)
+                draft_column = _extract_draft_column(reader.fieldnames, path)
+                return [row.get(draft_column) or "" for row in reader]
+        except UnicodeDecodeError:
+            continue
+        except ValueError:
+            raise
+        except (OSError, csv.Error) as error:
+            raise ValueError(f"CSV 파일을 읽을 수 없습니다: {path} ({error})") from error
+    raise ValueError(f"CSV 파일 인코딩(UTF-8/CP949)을 읽을 수 없습니다: {path}")
+
+
+def _xlsx_col_index(cell_ref: str) -> int:
+    letters = "".join(ch for ch in cell_ref if ch.isalpha()).upper()
+    index = 0
+    for ch in letters:
+        index = index * 26 + (ord(ch) - ord("A") + 1)
+    return max(0, index - 1)
+
+
+def read_batch_xlsx(path: Path) -> list[str]:
+    ns = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            shared_strings: list[str] = []
+            if "xl/sharedStrings.xml" in zf.namelist():
+                root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in root.findall("main:si", ns):
+                    shared_strings.append("".join(t.text or "" for t in si.findall(".//main:t", ns)))
+            sheet_candidates = sorted(
+                name for name in zf.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", name)
+            )
+            if not sheet_candidates:
+                raise ValueError(f"XLSX 파일에 워크시트가 없습니다: {path}")
+            sheet_root = ET.fromstring(zf.read(sheet_candidates[0]))
+            rows_data: list[list[str]] = []
+            for row in sheet_root.findall(".//main:sheetData/main:row", ns):
+                values: dict[int, str] = {}
+                for cell in row.findall("main:c", ns):
+                    col = _xlsx_col_index(cell.attrib.get("r", "A1"))
+                    cell_type = cell.attrib.get("t", "")
+                    if cell_type == "s":
+                        v = cell.find("main:v", ns)
+                        idx = int(v.text) if v is not None and v.text is not None else -1
+                        values[col] = shared_strings[idx] if 0 <= idx < len(shared_strings) else ""
+                    elif cell_type == "inlineStr":
+                        values[col] = "".join(t.text or "" for t in cell.findall(".//main:t", ns))
+                    else:
+                        v = cell.find("main:v", ns)
+                        values[col] = v.text or "" if v is not None else ""
+                if values:
+                    width = max(values) + 1
+                    rows_data.append([values.get(i, "") for i in range(width)])
+    except ValueError:
+        raise
+    except (OSError, zipfile.BadZipFile, ET.ParseError, KeyError) as error:
+        raise ValueError(f"XLSX 파일을 읽을 수 없습니다: {path} ({error})") from error
+    if not rows_data:
+        raise ValueError(f"XLSX 파일에 머리글 행이 없습니다: {path}")
+    header = [h.strip() for h in rows_data[0]]
+    draft_column = _extract_draft_column(header, path)
+    col_idx = header.index(draft_column)
+    return [row[col_idx] if col_idx < len(row) else "" for row in rows_data[1:]]
+
+
+def read_batch_file(path: Path) -> list[str]:
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        return read_batch_csv(path)
+    if suffix == ".xlsx":
+        return read_batch_xlsx(path)
+    return read_batch_tsv(path)
+
+
+def _char_ngrams(text: str, n: int = 3) -> set[str]:
+    compact = re.sub(r"\s+", "", normalize_text(text))
+    if len(compact) < n:
+        return {compact} if compact else set()
+    return {compact[i : i + n] for i in range(len(compact) - n + 1)}
+
+
+def find_similar_pairs(
+    texts: list[str], threshold: float = SIMILARITY_THRESHOLD
+) -> list[dict[str, object]]:
+    ngram_sets = [_char_ngrams(text) for text in texts]
+    pairs: list[dict[str, object]] = []
+    for i in range(len(texts)):
+        if not ngram_sets[i]:
+            continue
+        for j in range(i + 1, len(texts)):
+            if not ngram_sets[j]:
+                continue
+            union = len(ngram_sets[i] | ngram_sets[j])
+            if not union:
+                continue
+            score = len(ngram_sets[i] & ngram_sets[j]) / union
+            if score >= threshold:
+                pairs.append({"row_a": i + 2, "row_b": j + 2, "similarity": round(score, 3)})
+    return pairs
 
 
 def analyze_batch(
@@ -582,9 +838,10 @@ def analyze_batch(
     ]
     warnings: list[str] = []
     notes = ["문장 구조 유형(S1–S10) 비율은 텍스트만으로 기계적으로 판정할 수 없어 계산하지 않았습니다."]
+    similar_pairs = find_similar_pairs(texts)
     if len(texts) < BATCH_MINIMUM_ROWS:
         notes.append("배치 반복률 기준은 10명 이상일 때만 적용하므로 경고를 계산하지 않았습니다.")
-        return {"rows": rows, "batch_warnings": warnings, "notes": notes}
+        return {"rows": rows, "batch_warnings": warnings, "similar_pairs": similar_pairs, "notes": notes}
 
     token_rows = [normalize_text(text).split() for text in texts]
     first_three = Counter(" ".join(tokens[:3]) for tokens in token_rows if tokens)
@@ -611,7 +868,14 @@ def analyze_batch(
             warnings.append(
                 f"검토 경고: '{phrase}' 종결이 {count}/{row_count}행({count / row_count:.1%})으로 20%를 초과합니다."
             )
-    return {"rows": rows, "batch_warnings": warnings, "notes": notes}
+    if similar_pairs:
+        preview = ", ".join(
+            f"{pair['row_a']}행-{pair['row_b']}행({pair['similarity']:.0%})" for pair in similar_pairs[:5]
+        )
+        warnings.append(
+            f"검토 경고: 문장 유사도 {SIMILARITY_THRESHOLD:.0%} 이상인 학생 쌍이 {len(similar_pairs)}건 있습니다({preview})."
+        )
+    return {"rows": rows, "batch_warnings": warnings, "similar_pairs": similar_pairs, "notes": notes}
 
 
 def format_batch_human(result: dict[str, object]) -> str:
@@ -725,7 +989,8 @@ def parse_args() -> argparse.Namespace:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--text", help="점검할 문장")
     source.add_argument("--file", type=Path, help="UTF-8 텍스트 파일")
-    source.add_argument("--batch", type=Path, help="초안 또는 draft 열이 있는 UTF-8 TSV 파일")
+    source.add_argument("--batch", type=Path, help="초안 또는 draft 열이 있는 TSV/CSV/XLSX 파일")
+    parser.add_argument("--compare-before", type=Path, help="수정 전 UTF-8 텍스트 파일(현재 입력과 수정 전·후 비교)")
     parser.add_argument(
         "--field",
         choices=("subject", "creative", "behavior", "free_semester", "other"),
@@ -773,6 +1038,9 @@ def main() -> int:
     if args.batch is not None and args.combine_with is not None:
         print("오류: --batch와 --combine-with는 함께 사용할 수 없습니다.", file=sys.stderr)
         return 2
+    if args.batch is not None and args.compare_before is not None:
+        print("오류: --batch와 --compare-before는 함께 사용할 수 없습니다.", file=sys.stderr)
+        return 2
     if args.field == "free_semester" and args.school_level != "middle":
         print("오류: 자유학기활동은 중학교 영역입니다. --school-level middle을 함께 지정하세요.", file=sys.stderr)
         return 2
@@ -782,10 +1050,11 @@ def main() -> int:
     try:
         guideline = active_rule_context(level=args.school_level)
         if args.batch is not None:
-            texts = read_batch_tsv(args.batch)
+            texts = read_batch_file(args.batch)
         else:
             text = args.text if args.text is not None else read_utf8_text(args.file)
             combine_with_text = read_utf8_text(args.combine_with) if args.combine_with else None
+            before_text = read_utf8_text(args.compare_before) if args.compare_before else None
     except ValueError as error:
         print(f"오류: {error}", file=sys.stderr)
         return 2
@@ -802,6 +1071,19 @@ def main() -> int:
         )
         for row in result["rows"]:
             row["guideline"] = guideline
+    elif before_text is not None:
+        result = compare_before_after(
+            before_text,
+            text,
+            field=args.field,
+            target_chars=args.target_chars,
+            rules=rules,
+            grade=args.grade,
+            subject_type=args.subject_type,
+            area=args.area,
+        )
+        result["before"]["guideline"] = guideline
+        result["after"]["guideline"] = guideline
     else:
         result = analyze(
             text,
@@ -817,7 +1099,12 @@ def main() -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(format_batch_human(result) if args.batch is not None else format_human(result))
+        if args.batch is not None:
+            print(format_batch_human(result))
+        elif before_text is not None:
+            print(format_compare_human(result))
+        else:
+            print(format_human(result))
     return 0
 
 

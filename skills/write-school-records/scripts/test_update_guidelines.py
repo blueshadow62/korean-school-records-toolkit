@@ -204,6 +204,17 @@ class UpdateGuidelinesCliTests(unittest.TestCase):
         bad_date = self.import_version(valid, "2028", "2028-02-31")
         self.assertEqual(bad_date.returncode, 2)
 
+    def test_import_rejects_non_https_source_url_without_changes(self) -> None:
+        # update-metadata와 같은 규칙이다. 주소를 비워 두는 것은 허용하고 경고만 한다.
+        valid = self.write_input("valid.md", "# 제목\n")
+        result = self.run_cli(
+            "import", "--input", str(valid), "--school-year", "2027", "--revision-date", "2027-02-15",
+            "--source-title", "x", "--source-url", "http://example.invalid/guidelines",
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("https://", result.stderr)
+        self.assertFalse(root_paths(self.root)["guidelines"].exists())
+
     def test_missing_non_utf8_and_unconfirmed_activation_are_rejected(self) -> None:
         missing = self.run_cli(
             "import", "--input", str(self.input_dir / "missing.md"),
@@ -359,6 +370,54 @@ class SearchAnchorTests(unittest.TestCase):
             self.assertEqual(load_index_terms(path), [])
         rendered = index_bytes("v", "b" * 64, "# 제목\n", [])
         self.assertIn("| 1 | 제목 | 1 | 1 |", rendered.decode("utf-8"))
+
+    def test_diff_compares_registered_version_against_candidate_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "skill"
+            guidelines = root / "references" / "guidelines"
+            (guidelines / "versions").mkdir(parents=True)
+            v1 = guidelines / "versions" / "2026_2026-02-12.md"
+            v1.write_text("# 2026 기재요령\n## 1. 유의사항\n기존 내용\n", encoding="utf-8")
+            (guidelines / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "active_version": "2026_2026-02-12",
+                        "versions": {
+                            "2026_2026-02-12": {
+                                "school_year": "2026",
+                                "revision_date": "2026-02-12",
+                                "archive_path": "references/guidelines/versions/2026_2026-02-12.md",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            candidate = Path(directory) / "2027.md"
+            candidate.write_text("# 2027 기재요령\n## 1. 유의사항\n## 2. 신설 항목\n바뀐 내용\n", encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--root",
+                    str(root),
+                    "diff",
+                    "--from-version",
+                    "2026_2026-02-12",
+                    "--to-file",
+                    str(candidate),
+                    "--show-lines",
+                ],
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            self.assertIn("추가된 제목: 2건", proc.stdout)
+            self.assertIn("## 2. 신설 항목", proc.stdout)
+            self.assertIn("+바뀐 내용", proc.stdout)
 
 
 if __name__ == "__main__":

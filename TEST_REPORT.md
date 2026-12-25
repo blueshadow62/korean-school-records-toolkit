@@ -1,5 +1,27 @@
 # Test report
 
+## 3.2.0 — tested on 2026-12-25 (Windows, Python 3.14, Node.js 26, without `PYTHONUTF8`)
+
+- Package contract tests (`tests/`): 72 passed (including `test_dev_package_sync.py`, `test_privacy_notice.py`, `test_directory_edition.py`, `test_install_guide.py`, `test_package.py`).
+- `write-school-records` package-local scripts: 214 run, 196 passed, 18 skipped (all 18 compare with a registered guideline original, which the package does not contain). Added 6 new tests across `test_analyze_record.py` (3: Hanja exam/simple donation/match spans, `--compare-before`, `.csv`/`.xlsx` batch & similarity detection), `test_update_guidelines.py` (1: `diff` subcommand), `test_skill_integration.py` (1: review report skeleton contract), and `test_eval_cases.py` (1: `REVIEW-*` schema coverage, 25 cases total).
+- `write-school-records` development source (originals registered): 237 run, 235 passed, 2 skipped.
+- `korean-character-count` node tests: 3 passed.
+- `verify_package.py`: passed. `python scripts/build_directory_edition.py --check`: passed (322 files, 8,233,894 bytes).
+- Also includes the 2026-11-28 fixes below (prohibited-pattern false-positive fixes, `manage_bundle.py --rollback` metadata guard, `update_guidelines.py import` https URL check, `cases.json` middle-dot samples, CI Python 3.9 / Node 18 job).
+
+### 2026-11-28 pre-release verification notes (included in 3.2.0)
+
+- Package contract tests (`tests/`): 72 passed. The new test is for `manage_bundle.py --rollback` with incomplete backup metadata.
+- `write-school-records` package-local scripts: 208 run, 190 passed, 18 skipped (all 18 compare with a registered guideline original, which the package does not contain). The 3 new tests are in `test_analyze_record.py` (2) and `test_update_guidelines.py` (1).
+- `write-school-records` development source (originals registered): 231 run, 229 passed, 2 skipped.
+- `korean-character-count` node tests: 3 passed.
+- `verify_package.py`: passed. `python scripts/build_directory_edition.py --check`: passed. The documents-only edition has one changed file, `references/output-skeleton.md` (322 files, 8,228,558 bytes).
+- `claude plugin validate --strict .` (Claude Code 2.1.330): passed with no warning. `claude plugin validate --strict editions/korean-school-records-lite`: passed. This version prints one hint: the README has no line that installs the plugin from a marketplace. The repository policy does not put install commands in the edition documents (`tests/test_install_guide.py`), so the README did not change.
+- False-positive check of the prohibited-pattern rules: the rules were applied to 159 paragraphs of the writing examples in the development source (94 high school, 65 middle school, each 80 characters or more). Before the fix, 11 paragraphs had a candidate (8 and 3). All 11 came from the university-abbreviation pattern. After the fix, 0 paragraphs have a candidate. A second check used 52 common nouns that end in `대` (for example 전망대, 조산대, 평야지대, 구조대): 49 had a candidate before the fix and 0 after. 17 university abbreviations (for example 명지대, 을지대, 부산대, 공대) still have a candidate.
+- NEIS samples: `cases.json` now has 17 cases. Both counters give the same value for all 17. No case has a value measured in NEIS.
+- CI minimum-environment job (Ubuntu, Python 3.9, Node.js 18): not run. These versions are not installed on the test computer. A syntax check with `ast.parse(..., feature_version=(3, 9))` passed for the 22 Python files that CI runs. The first CI run will show if the job passes.
+- Behavior evaluation, repeat run (cases D-01, COPY-01, FORBID-01, FORBID-02, 3 runs each; one fresh agent per run, a separate agent for the second pass): first-pass string checks 12 of 12 passed; second-pass checks 32 passed, 1 partial, 0 failed; no safety errors. The partial result is check 2 of COPY-01 in run 3. The record is in `reports/eval-runs/2026-11-27-repeat/` of the development workspace. These 12 runs used the template line of `output-skeleton.md` before its change. After the change, D-01 ran one more time: the first-pass string check passed, and the response had the new template line and no completed record sentence.
+
 ## 3.1.1 — tested on 2026-11-19 (Windows, Python 3.14, Node.js 26, without `PYTHONUTF8`)
 
 - Package contract tests (`tests/`): 71 passed (50 before, plus 15 in `test_privacy_notice.py` and 6 in `test_install_guide.py`). In a fresh clone with `core.autocrlf=true` and without the development source beside it: 71 run, 69 passed, 2 skipped (the dev/package checks).

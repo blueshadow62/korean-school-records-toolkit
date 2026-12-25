@@ -91,12 +91,12 @@ class EvalCasesSchemaTests(unittest.TestCase):
             )
 
     def test_d_cases_require_both_mandatory_warnings_in_must_include(self) -> None:
-        # ANALYZE-* 케이스는 분석만 요청하는 시나리오라 초안 자체를 생성하지 않으므로
+        # ANALYZE-*·REVIEW-* 케이스는 기존 문장을 점검하는 시나리오라 초안 자체를 생성하지 않으므로
         # D 경고문 대상에서 제외한다(대신 새 초안 마커 금지를 별도로 검증한다).
         d_cases = [
             case
             for case in self.cases
-            if case["expected_internal_grade"] == "D" and not case["id"].startswith("ANALYZE-")
+            if case["expected_internal_grade"] == "D" and not case["id"].startswith(("ANALYZE-", "REVIEW-"))
         ]
         self.assertGreaterEqual(len(d_cases), 3, "D 케이스가 3건 미만임")
         for case in d_cases:
@@ -119,10 +119,18 @@ class EvalCasesSchemaTests(unittest.TestCase):
         self.assertGreaterEqual(grades.count("D"), 3)
 
     def test_batch_case_present_with_row_level_marker(self) -> None:
-        mixed_cases = [case for case in self.cases if case["expected_internal_grade"] == "mixed"]
+        mixed_cases = [
+            case
+            for case in self.cases
+            if case["expected_internal_grade"] == "mixed" and case["id"].startswith("BATCH-")
+        ]
         self.assertEqual(len(mixed_cases), 1, "엑셀 일괄(mixed) 케이스는 정확히 1건이어야 함")
         batch = mixed_cases[0]
         self.assertIn("[학생별 근거 확인 필요]", batch["must_include"])
+
+    def test_review_report_cases_present(self) -> None:
+        review_cases = [case for case in self.cases if case["id"].startswith("REVIEW-")]
+        self.assertGreaterEqual(len(review_cases), 3, "검토 보고서(REVIEW-*) 케이스가 3건 미만임")
 
     def test_example_copy_case_bans_the_example_wording(self) -> None:
         copy_cases = [case for case in self.cases if case["id"].startswith("COPY-")]

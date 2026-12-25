@@ -355,6 +355,18 @@ class SkillIntegrationContractTests(unittest.TestCase):
         self.assertIn("완성형 자유학기활동 특기사항을", SKELETON_TEXT)
         self.assertIn("--field free_semester", SKILL_TEXT)
 
+    def test_review_report_skeleton_has_before_after_and_checkbox(self) -> None:
+        self.assertIn("## 검토 보고서 골격(단건·일괄)", SKELETON_TEXT)
+        self.assertIn("[생기부 검토 보고서]", SKELETON_TEXT)
+        self.assertIn("수정 전 (원문 해당 구간)", SKELETON_TEXT)
+        self.assertIn("수정 후 (수정 제안안)", SKELETON_TEXT)
+        self.assertIn("| [ ] |", SKELETON_TEXT)
+        self.assertIn("| ☐ |", SKELETON_TEXT)
+        self.assertIn("필수(기재요령)", SKELETON_TEXT)
+        self.assertIn("확인(사실·조건)", SKELETON_TEXT)
+        self.assertIn("권장(문체·맞춤법)", SKELETON_TEXT)
+        self.assertIn("검토 보고서 골격(단건·일괄)", SKILL_TEXT)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -208,7 +208,12 @@ def rollback_bundle(install_root: Path, backup_root: Path, selected_backup: Path
     if not metadata_path.is_file():
         raise BundleError(f"Rollback metadata missing: {metadata_path}")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    recorded_root = Path(metadata["install_root"]).resolve()
+    try:
+        recorded_root = Path(metadata["install_root"]).resolve()
+        present = {name: bool(metadata["skills"][name]["previously_present"]) for name in SKILL_NAMES}
+    except (KeyError, TypeError) as error:
+        # 기록이 모자라면 설치본을 옮기기 전에 멈춘다.
+        raise BundleError(f"Rollback metadata is incomplete: {metadata_path}") from error
     if recorded_root != install_root:
         raise BundleError(f"Backup belongs to a different install root: {recorded_root}")
 
@@ -222,7 +227,7 @@ def rollback_bundle(install_root: Path, backup_root: Path, selected_backup: Path
                 shutil.move(str(target), str(stage / name))
                 moved_current.append(name)
         for name in SKILL_NAMES:
-            if metadata["skills"][name]["previously_present"]:
+            if present[name]:
                 saved = backup / name
                 if not saved.is_dir():
                     raise BundleError(f"Backup payload missing: {saved}")
