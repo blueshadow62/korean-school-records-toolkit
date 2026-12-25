@@ -17,7 +17,8 @@ jobs:
         node: ["22"]
         include:
           # 문서가 적는 최소 환경(Python 3, Node.js 18 이상)도 한 번 돌린다. 3.9는 macOS에 기본으로 있는 python3의 버전이다.
-          - os: ubuntu-latest
+          # ubuntu-latest(26.04)에는 Python 3.9 빌드가 없어 ubuntu-24.04에 고정한다.
+          - os: ubuntu-24.04
             python: "3.9"
             node: "18"
     runs-on: ${{ matrix.os }}
